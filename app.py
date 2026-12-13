@@ -1,203 +1,254 @@
 from __future__ import annotations
 
 from io import BytesIO
-from typing import Iterable
-
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+PHESD_CSV_URL = (
+    "https://raw.githubusercontent.com/Delatolla-lab/PHESD/"
+    "main/Wastewater/Ottawa/Data/wastewater_virus.csv"
+)
+PHESD_REPO_URL = "https://github.com/Delatolla-lab/PHESD"
+PHESD_RELEASE_URL = "https://github.com/Delatolla-lab/PHESD/releases"
+
 st.set_page_config(
-    page_title="AquaTrace | Wastewater Signals",
+    page_title="AquaTrace | PHESD Explorer",
     page_icon="💧",
     layout="wide",
 )
 
-# PHESD-inspired, flexible field mapping. These are aliases, not claims that
-# every PHESD release uses the same exact headers.
-ALIASES = {
-    "date": ["date", "sample_date", "sampling_date", "collection_date", "sampled_on"],
-    "location": ["location", "site", "site_name", "sampling_site", "plant", "facility"],
-    "city": ["city", "municipality", "community"],
-    "target": ["target", "pathogen", "analyte", "organism", "parameter", "virus"],
-    "value": ["value", "concentration", "result", "measurement", "copies_per_litre",
-              "copies_l", "gene_copies_l", "quantity"],
-    "unit": ["unit", "units", "measurement_unit"],
-}
+@st.cache_data(ttl=3600, show_spinner="Fetching the latest available PHESD CSV...")
+def load_phesd_data() -> pd.DataFrame:
+    """Load the public Ottawa wastewater dataset directly from PHESD."""
+    df = pd.read_csv(PHESD_CSV_URL)
+    df.columns = [str(c).strip() for c in df.columns]
+    if "sampleDate" not in df.columns:
+        raise ValueError("The PHESD file did not contain the expected sampleDate field.")
+    df["sampleDate"] = pd.to_datetime(df["sampleDate"], errors="coerce")
+    df = df.dropna(subset=["sampleDate"]).copy()
+    return df.sort_values("sampleDate")
 
-def clean_columns(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    df.columns = [
-        str(c).strip().lower().replace(" ", "_").replace("-", "_")
-        for c in df.columns
-    ]
-    rename = {}
-    for canonical, names in ALIASES.items():
-        for name in names:
-            if name in df.columns:
-                rename[name] = canonical
-                break
-    return df.rename(columns=rename)
+def numeric_measure_columns(df: pd.DataFrame) -> list[str]:
+    """Select numeric measurement fields, excluding IDs, dates and flags."""
+    candidates = []
+    excluded_tokens = ("id", "date", "test", "detect", "qualityflag")
+    for col in df.columns:
+        low = col.lower()
+        if any(token in low for token in excluded_tokens):
+            continue
+        values = pd.to_numeric(df[col], errors="coerce")
+        if values.notna().sum() > 0:
+            # Avoid columns that are effectively identifiers.
+            if values.nunique(dropna=True) > 1:
+                candidates.append(col)
+    return candidates
 
-def normalize(df: pd.DataFrame) -> pd.DataFrame:
-    df = clean_columns(df)
-    if "date" not in df.columns:
-        raise ValueError("A date column is required (for example: date or sample_date).")
-    if "value" not in df.columns:
-        raise ValueError(
-            "A measurement column is required (for example: value, concentration, or result)."
-        )
-
-    if "location" not in df.columns:
-        if "city" in df.columns:
-            df["location"] = df["city"]
-        else:
-            df["location"] = "Unspecified location"
-    if "target" not in df.columns:
-        df["target"] = "Unspecified target"
-    if "unit" not in df.columns:
-        df["unit"] = ""
-
-    df["date"] = pd.to_datetime(df["date"], errors="coerce", utc=True).dt.tz_convert(None)
-    df["value"] = pd.to_numeric(
-        df["value"].astype(str).str.replace(",", "", regex=False), errors="coerce"
-    )
-    df = df.dropna(subset=["date", "value"]).copy()
-    df["location"] = df["location"].fillna("Unspecified location").astype(str)
-    df["target"] = df["target"].fillna("Unspecified target").astype(str)
-    df["unit"] = df["unit"].fillna("").astype(str)
-    return df.sort_values("date")
-
-def read_csv(upload) -> pd.DataFrame:
-    return pd.read_csv(upload)
+def friendly_name(column: str) -> str:
+    names = {
+        "covN1_nPMMoV_meanNr": "SARS-CoV-2 N1 normalized measurement",
+        "covN1_nPMMoV_sdNr": "SARS-CoV-2 N1 normalized measurement (SD)",
+        "covN2_nPMMoV_meanNr": "SARS-CoV-2 N2 normalized measurement",
+        "covN2_nPMMoV_sdNr": "SARS-CoV-2 N2 normalized measurement (SD)",
+        "InfA_copies_per_pep_copies_avg": "Influenza A measurement",
+        "InfB_copies_per_pep_copies_avg": "Influenza B measurement",
+        "RSV_copies_per_pep_copies_avg": "RSV measurement",
+        "MPOX_copies_per_pep_copies_avg": "Mpox measurement",
+        "fractionB117": "Alpha variant fraction",
+        "fraction_delta": "Delta variant fraction",
+        "fractionC2811T": "Variant fraction (C2811T)",
+    }
+    return names.get(column, column.replace("_", " "))
 
 st.title("AquaTrace")
-st.caption("An open, PHESD-inspired viewer for aggregated wastewater surveillance data.")
+st.subheader("Wastewater Surveillance Explorer")
+st.caption(
+    "A PHESD-connected research prototype for exploring publicly shared, "
+    "aggregated wastewater measurements."
+)
+
 st.info(
-    "Research prototype: wastewater measurements are environmental signals, not "
-    "individual diagnoses. This dashboard does not predict infections or provide "
-    "medical advice. Results depend on the source, sampling method, and reporting unit."
+    "Wastewater measurements are environmental surveillance signals, not individual "
+    "diagnoses. This dashboard does not predict infections, identify individuals, "
+    "or provide medical advice. Interpret measurements in the context of their "
+    "laboratory method, units, sampling design, and reporting metadata."
 )
 
 with st.sidebar:
     st.header("Data source")
-    st.write("Upload an aggregated CSV dataset to explore it.")
-    uploaded = st.file_uploader("Upload CSV", type=["csv"])
+    st.markdown(
+        f"[PHESD GitHub repository]({PHESD_REPO_URL})  \n"
+        f"[PHESD releases and dataset citation]({PHESD_RELEASE_URL})"
+    )
+    st.caption("Source file: Wastewater/Ottawa/Data/wastewater_virus.csv")
     st.divider()
-    st.markdown("**Expected fields**")
-    st.code("date, value, location, target, unit", language="text")
-    st.caption(
-        "The app also recognizes common alternatives such as sample_date, "
-        "concentration, site, pathogen, and measurement_unit."
-    )
+    st.write("Optional: upload another CSV with a compatible structure.")
+    uploaded = st.file_uploader("Use another CSV instead", type=["csv"])
+    if st.button("Refresh PHESD data"):
+        st.cache_data.clear()
+        st.rerun()
 
-if uploaded is None:
-    st.subheader("Get started")
-    st.write(
-        "Upload a public, aggregated wastewater dataset in CSV format. "
-        "AquaTrace will standardize common column names, let you filter the records, "
-        "plot measurements over time, and download the filtered data."
-    )
-    st.markdown("### CSV example format")
-    example = pd.DataFrame({
-        "date": ["2025-01-01", "2025-01-08", "2025-01-15"],
-        "location": ["Example site A", "Example site A", "Example site A"],
-        "target": ["SARS-CoV-2", "SARS-CoV-2", "SARS-CoV-2"],
-        "value": [1200, 1850, 1430],
-        "unit": ["copies/L", "copies/L", "copies/L"],
-    })
-    st.dataframe(example, use_container_width=True, hide_index=True)
-    st.warning(
-        "These rows are illustrative placeholders, not real surveillance observations. "
-        "Do not present them as measured data."
-    )
+if uploaded is not None:
+    try:
+        df = pd.read_csv(uploaded)
+        source_label = f"Uploaded file: {uploaded.name}"
+    except Exception as exc:
+        st.error(f"Could not read the uploaded CSV: {exc}")
+        st.stop()
+else:
+    try:
+        df = load_phesd_data()
+        source_label = "Live source: PHESD public GitHub CSV"
+    except Exception as exc:
+        st.error(
+            "AquaTrace could not retrieve the PHESD dataset. This can happen if "
+            "GitHub is temporarily unavailable or the source file changes."
+        )
+        st.code(str(exc))
+        st.markdown(f"[Open the PHESD repository]({PHESD_REPO_URL})")
+        st.stop()
+
+required = {"sampleDate"}
+missing = required - set(df.columns)
+if missing:
+    st.error("This CSV is missing the required sample date field: " + ", ".join(sorted(missing)))
     st.stop()
 
-try:
-    raw = read_csv(uploaded)
-    data = normalize(raw)
-except Exception as exc:
-    st.error(f"Could not read this dataset: {exc}")
+df["sampleDate"] = pd.to_datetime(df["sampleDate"], errors="coerce")
+df = df.dropna(subset=["sampleDate"]).copy()
+if df.empty:
+    st.warning("The dataset contains no rows with valid sample dates.")
     st.stop()
 
-if data.empty:
-    st.error("No usable rows found. Check that date and measurement columns contain valid values.")
+if "siteName" not in df.columns:
+    df["siteName"] = "Unspecified site"
+
+measure_columns = numeric_measure_columns(df)
+if not measure_columns:
+    st.error("No numeric measurement columns were found in this dataset.")
     st.stop()
 
-st.success(f"Loaded {len(data):,} valid records from {uploaded.name}.")
+st.success(f"{source_label} · {len(df):,} dated records loaded.")
 
 with st.sidebar:
-    locations = sorted(data["location"].dropna().unique().tolist())
-    targets = sorted(data["target"].dropna().unique().tolist())
-    chosen_locations = st.multiselect("Locations", locations, default=locations)
-    chosen_targets = st.multiselect("Targets", targets, default=targets)
-    min_date = data["date"].min().date()
-    max_date = data["date"].max().date()
-    date_range = st.date_input("Date range", value=(min_date, max_date),
-                               min_value=min_date, max_value=max_date)
+    st.header("Explore the data")
+    sites = sorted(df["siteName"].dropna().astype(str).unique().tolist())
+    selected_sites = st.multiselect("Sampling site", sites, default=sites)
+    selected_measure = st.selectbox(
+        "Measurement",
+        measure_columns,
+        format_func=friendly_name,
+        index=measure_columns.index("covN1_nPMMoV_meanNr")
+        if "covN1_nPMMoV_meanNr" in measure_columns else 0,
+    )
+    date_min = df["sampleDate"].min().date()
+    date_max = df["sampleDate"].max().date()
+    selected_dates = st.date_input(
+        "Sampling date range",
+        value=(date_min, date_max),
+        min_value=date_min,
+        max_value=date_max,
+    )
 
-filtered = data[
-    data["location"].isin(chosen_locations) & data["target"].isin(chosen_targets)
-].copy()
+filtered = df[df["siteName"].fillna("Unspecified site").astype(str).isin(selected_sites)].copy()
+if isinstance(selected_dates, (tuple, list)) and len(selected_dates) == 2:
+    start = pd.Timestamp(selected_dates[0])
+    end = pd.Timestamp(selected_dates[1]) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+    filtered = filtered[filtered["sampleDate"].between(start, end)]
 
-if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
-    start, end = pd.Timestamp(date_range[0]), pd.Timestamp(date_range[1])
-    filtered = filtered[filtered["date"].between(start, end + pd.Timedelta(days=1) - pd.Timedelta(seconds=1))]
+filtered[selected_measure] = pd.to_numeric(filtered[selected_measure], errors="coerce")
+filtered = filtered.dropna(subset=[selected_measure])
 
 if filtered.empty:
-    st.warning("No records match the selected filters.")
+    st.warning("No measurements match the selected site and date filters.")
     st.stop()
 
-c1, c2, c3 = st.columns(3)
-c1.metric("Records", f"{len(filtered):,}")
-c2.metric("Locations", f"{filtered['location'].nunique():,}")
-c3.metric("Targets", f"{filtered['target'].nunique():,}")
+values = filtered[selected_measure]
+a, b, c, d = st.columns(4)
+a.metric("Records shown", f"{len(filtered):,}")
+b.metric("Sampling sites", f"{filtered['siteName'].nunique():,}")
+c.metric("First sample", filtered["sampleDate"].min().strftime("%d %b %Y"))
+d.metric("Latest sample", filtered["sampleDate"].max().strftime("%d %b %Y"))
 
-st.subheader("Measurements over time")
-unit_values = [u for u in filtered["unit"].dropna().unique() if str(u).strip()]
-unit_note = ", ".join(map(str, unit_values[:3])) if unit_values else "Units not supplied"
-st.caption(f"Reported measurement units: {unit_note}. Values from different units should not be compared directly.")
-
-fig = px.line(
-    filtered.sort_values("date"),
-    x="date",
-    y="value",
-    color="location",
-    line_group="location",
-    markers=True,
-    hover_data=["target", "unit"],
-    labels={"date": "Sample date", "value": "Reported measurement", "location": "Location"},
+st.markdown("### Measurement trend")
+st.caption(
+    f"Selected field: `{selected_measure}`. Values are displayed as reported in "
+    "the source dataset; this app does not convert units or normalize methods."
 )
-fig.update_layout(legend_title_text="Location", hovermode="x unified")
+
+plot_df = filtered.sort_values("sampleDate")
+fig = px.line(
+    plot_df,
+    x="sampleDate",
+    y=selected_measure,
+    color="siteName",
+    markers=True,
+    hover_data=[c for c in ["sampleID", "reportDate", "qualityFlag"] if c in plot_df.columns],
+    labels={
+        "sampleDate": "Sample date",
+        selected_measure: friendly_name(selected_measure),
+        "siteName": "Sampling site",
+    },
+)
+fig.update_layout(hovermode="x unified", legend_title_text="Sampling site")
 st.plotly_chart(fig, use_container_width=True)
 
-st.subheader("Dataset")
-st.dataframe(filtered, use_container_width=True, hide_index=True)
+st.markdown("### Measurement summary")
+summary = pd.DataFrame({
+    "Statistic": ["Minimum", "Median", "Mean", "Maximum"],
+    "Value": [
+        values.min(),
+        values.median(),
+        values.mean(),
+        values.max(),
+    ],
+})
+st.dataframe(summary, use_container_width=True, hide_index=True)
 
-csv_bytes = filtered.to_csv(index=False).encode("utf-8")
+st.markdown("### Source records")
+display_columns = [
+    c for c in [
+        "sampleDate", "sampleID", "siteID", "siteName", "reportDate",
+        selected_measure, "qualityFlag"
+    ] if c in filtered.columns
+]
+st.dataframe(
+    filtered[display_columns].sort_values("sampleDate", ascending=False),
+    use_container_width=True,
+    hide_index=True,
+)
+
+csv_data = filtered.to_csv(index=False).encode("utf-8")
 st.download_button(
-    "Download filtered data (CSV)",
-    data=csv_bytes,
-    file_name="aquatrace_filtered_surveillance_data.csv",
+    "Download filtered records",
+    data=csv_data,
+    file_name="aquatrace_phesd_filtered.csv",
     mime="text/csv",
 )
 
-with st.expander("Data quality and interpretation"):
+with st.expander("About the dataset and interpretation"):
     st.markdown(
         """
-        - Records without a valid date or numeric measurement are excluded.
-        - The app preserves reported values and units; it does not normalize across
-          laboratory methods or sampling protocols.
-        - Missing locations or targets are labelled as unspecified.
-        - A visible trend is not, by itself, evidence of an outbreak.
-        - For scientific use, retain source citations, collection metadata, assay
-          details, normalization method, and quality-control notes with the dataset.
+        **Source:** Delatolla Lab, Public Health Environmental Surveillance Database (PHESD).
+
+        **Geographic coverage:** The linked dataset is the Ottawa, Canada wastewater
+        dataset in the PHESD repository. It is not a global surveillance feed.
+
+        **Refresh behavior:** AquaTrace caches the remote CSV for up to one hour.
+        Use **Refresh PHESD data** in the sidebar to clear the cache and request it again.
+
+        **Scientific limitations:**
+        - A wastewater measurement is not a count of infected people.
+        - Sampling frequency, laboratory assays, normalization, and reporting can affect values.
+        - Different targets and measurement fields should not be compared as if they share units.
+        - Missing or changed source fields may affect the dashboard.
+        - Trends alone do not establish an outbreak or predict individual risk.
         """
     )
 
 st.markdown("---")
 st.caption(
-    "AquaTrace is an independent prototype inspired by open environmental "
-    "surveillance data practices, including PHESD. It is not affiliated with "
-    "or endorsed by the PHESD maintainers."
+    "AquaTrace is an independent visualization tool. It is not affiliated with "
+    "or endorsed by the Delatolla Lab or PHESD maintainers. Please cite PHESD "
+    "and follow its dataset terms when reusing the data."
 )

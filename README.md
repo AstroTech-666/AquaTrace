@@ -1,51 +1,41 @@
-# AquaTrace — Streamlit wastewater data viewer
+# AquaTrace — PHESD-connected Streamlit dashboard
 
-A small Streamlit application inspired by open environmental surveillance data
-projects such as PHESD. It accepts aggregated wastewater surveillance CSV files,
-standardizes common column names, filters records, plots measurements over time,
-and exports filtered data.
+AquaTrace automatically loads the public Ottawa wastewater surveillance CSV from
+the Delatolla Lab's PHESD GitHub repository. It provides filters, interactive
+time-series charts, summary statistics, record inspection, and CSV export.
 
 ## Run locally
 
-```bash
+```powershell
 python -m venv .venv
-# Windows PowerShell:
 .venv\Scripts\Activate.ps1
-# macOS/Linux:
-# source .venv/bin/activate
-
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Deploy to Streamlit Community Cloud
+## Deploy / update on Streamlit Community Cloud
 
-1. Push `app.py`, `requirements.txt`, and this README to a GitHub repository.
-2. Visit https://share.streamlit.io/
-3. Choose the repository and branch.
-4. Set the main file path to `app.py`.
-5. Deploy.
+1. Replace the existing `app.py` and `requirements.txt` in your AquaTrace GitHub repo
+   with these versions.
+2. Commit and push the changes.
+3. Streamlit Community Cloud should redeploy automatically.
+4. Main file path: `app.py`.
 
-## CSV format
+## Data source
 
-Required:
-- `date` (or a recognized alias such as `sample_date`)
-- `value` (or a recognized alias such as `concentration` or `result`)
+The app reads this public CSV directly at runtime:
 
-Recommended:
-- `location`
-- `target`
-- `unit`
+https://raw.githubusercontent.com/Delatolla-lab/PHESD/main/Wastewater/Ottawa/Data/wastewater_virus.csv
 
-The app recognizes several common alternative column names. It does not claim
-to implement the complete PHES-ODM specification or automatically ingest every
-PHESD file. Inspect and map source columns before using a dataset.
+Repository: https://github.com/Delatolla-lab/PHESD
 
-## Important limitations
+The CSV is cached for one hour. The sidebar button clears the cache and reloads it.
+A CSV upload is also available as an alternative data source.
 
-- This is a data viewer, not a pathogen detector or outbreak prediction model.
-- It does not normalize different laboratory assays or measurement units.
-- Example rows shown before upload are illustrative only, not real observations.
-- Use only public, aggregated environmental surveillance data. Do not upload
-  personal or patient-level information.
-- Cite the dataset and preserve its license and attribution requirements.
+## Scope and limitations
+
+This is a visualization layer over one public PHESD dataset, not a full PHES-ODM
+implementation and not a clinical or outbreak prediction system. The linked
+dataset covers Ottawa, Canada. Values are shown as reported; this app does not
+standardize across laboratory methods or units. Review the source metadata and
+cite PHESD when reusing the data.
